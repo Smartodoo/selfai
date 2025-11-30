@@ -339,6 +339,14 @@ Return JSON array:
             )
 
             if result.returncode == 0:
+                _log_subprocess_diagnostics(result, 'ImprovementAnalysis')
+
+                if not result.stdout or not result.stdout.strip():
+                    logger.warning("Improvement analysis: Claude CLI returned empty stdout")
+                    if result.stderr:
+                        logger.warning(f"Improvement analysis stderr: {result.stderr[:500]}")
+                    return []
+
                 improvements = _extract_json_from_output(result.stdout)
                 if improvements and isinstance(improvements, list):
                     self.save_improvements(improvements)
