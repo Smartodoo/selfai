@@ -116,6 +116,35 @@ def _log_subprocess_diagnostics(result: subprocess.CompletedProcess, context: st
         logger.warning(f"[{context}] EMPTY stdout detected - Claude CLI returned no output")
 
 
+def _validate_claude_output(result: subprocess.CompletedProcess, command_args: List[str], context: str, cwd: str = None) -> bool:
+    """Validate Claude CLI output before JSON extraction.
+
+    Prevents JSONDecodeError by catching empty stdout early and logging
+    comprehensive diagnostics for debugging.
+
+    Args:
+        result: CompletedProcess from subprocess.run
+        command_args: Command arguments used in subprocess call
+        context: Operation context (e.g., 'Diagnosis', 'Discovery')
+        cwd: Working directory where command was executed
+
+    Returns:
+        True if output is valid (non-empty), False otherwise
+    """
+    if not result.stdout or not result.stdout.strip():
+        logger.error(f"[{context}] Empty stdout from Claude CLI despite returncode={result.returncode}")
+        logger.error(f"[{context}] Command: {' '.join(command_args)}")
+        logger.error(f"[{context}] Working directory: {cwd or 'not specified'}")
+        logger.error(f"[{context}] Environment PATH: {os.environ.get('PATH', 'NOT SET')}")
+        logger.error(f"[{context}] CLAUDE_CMD: {os.environ.get('CLAUDE_CMD', 'NOT SET (using default)')}")
+        logger.error(f"[{context}] stdout length: {len(result.stdout) if result.stdout else 0}")
+        logger.error(f"[{context}] stderr length: {len(result.stderr) if result.stderr else 0}")
+        if result.stderr:
+            logger.error(f"[{context}] stderr content: {result.stderr[:300]}")
+        return False
+    return True
+
+
 def retry_with_backoff(max_attempts: int = 3, base_delay: int = 2):
     """Decorator for retrying subprocess calls with exponential backoff.
 
@@ -303,6 +332,13 @@ Format response as JSON:
             )
 
             if result.returncode == 0:
+                # Validate output before attempting JSON extraction
+                if not _validate_claude_output(result, [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,Glob'], 'Diagnosis', str(repo_path)):
+                    error_response = _create_subprocess_error_response(result, 'Diagnosis')
+                    error_response['validation_failed'] = 'empty_stdout'
+                    self._store_error_pattern(error_response)
+                    return error_response
+
                 diagnosis = _extract_json_from_output(result.stdout)
                 if diagnosis and isinstance(diagnosis, dict):
                     self._learn_from_fix(issue, diagnosis)
@@ -376,6 +412,11 @@ Return JSON array:
             )
 
             if result.returncode == 0:
+                # Validate output before attempting JSON extraction
+                if not _validate_claude_output(result, [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,WebSearch'], 'ImprovementAnalysis', str(repo_path)):
+                    logger.warning("Invalid improvement analysis response (empty stdout)")
+                    return []
+
                 improvements = _extract_json_from_output(result.stdout)
                 if improvements and isinstance(improvements, list):
                     self.save_improvements(improvements)
