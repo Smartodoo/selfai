@@ -375,6 +375,9 @@ Return JSON array:
                 capture_output=True, text=True, timeout=240, cwd=str(repo_path)
             )
 
+            # Add diagnostic logging
+            _log_subprocess_diagnostics(result, 'ImprovementAnalysis')
+
             if result.returncode == 0:
                 improvements = _extract_json_from_output(result.stdout)
                 if improvements and isinstance(improvements, list):
