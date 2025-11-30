@@ -237,6 +237,29 @@ class LogAnalyzer:
             'issues_found': len(issues)
         }
 
+    @retry_with_backoff(max_attempts=3, base_delay=2)
+    def _call_claude_for_diagnosis(self, prompt: str, repo_path: Path):
+        """Call Claude CLI for issue diagnosis with retry logic.
+
+        Args:
+            prompt: The prompt to send to Claude CLI
+            repo_path: Repository path for working directory
+
+        Returns:
+            subprocess.CompletedProcess result
+
+        Raises:
+            subprocess.CalledProcessError: If Claude CLI returns non-zero exit code
+            subprocess.TimeoutExpired: If command times out
+        """
+        result = subprocess.run(
+            [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,Glob'],
+            capture_output=True, text=True, timeout=180, cwd=str(repo_path)
+        )
+        if result.returncode != 0:
+            raise subprocess.CalledProcessError(result.returncode, self.claude_cmd, result.stdout, result.stderr)
+        return result
+
     def diagnose_and_fix(self, issue: Dict, repo_path: Path) -> Dict:
         """Diagnose an issue and attempt automated fix."""
         # Input validation
@@ -275,24 +298,42 @@ Format response as JSON:
 }}"""
 
         try:
-            result = subprocess.run(
-                [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,Glob'],
-                capture_output=True, text=True, timeout=180, cwd=str(repo_path)
-            )
-
-            if result.returncode == 0:
-                diagnosis = _extract_json_from_output(result.stdout)
-                if diagnosis and isinstance(diagnosis, dict):
-                    self._learn_from_fix(issue, diagnosis)
-                    return diagnosis
-                else:
-                    logger.warning(f"Invalid diagnosis response for {issue['type']}")
+            result = self._call_claude_for_diagnosis(prompt, repo_path)
+            diagnosis = _extract_json_from_output(result.stdout)
+            if diagnosis and isinstance(diagnosis, dict):
+                self._learn_from_fix(issue, diagnosis)
+                return diagnosis
+            else:
+                logger.warning(f"Invalid diagnosis response for {issue['type']}")
         except subprocess.TimeoutExpired:
             logger.error(f"Diagnosis timed out for {issue['type']}")
         except Exception as e:
             logger.error(f"Diagnosis failed: {e}")
 
         return {'diagnosis': 'Unable to diagnose', 'confidence': 0.0}
+
+    @retry_with_backoff(max_attempts=3, base_delay=2)
+    def _call_claude_for_improvements(self, prompt: str, repo_path: Path):
+        """Call Claude CLI for improvements analysis with retry logic.
+
+        Args:
+            prompt: The prompt to send to Claude CLI
+            repo_path: Repository path for working directory
+
+        Returns:
+            subprocess.CompletedProcess result
+
+        Raises:
+            subprocess.CalledProcessError: If Claude CLI returns non-zero exit code
+            subprocess.TimeoutExpired: If command times out
+        """
+        result = subprocess.run(
+            [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,WebSearch'],
+            capture_output=True, text=True, timeout=240, cwd=str(repo_path)
+        )
+        if result.returncode != 0:
+            raise subprocess.CalledProcessError(result.returncode, self.claude_cmd, result.stdout, result.stderr)
+        return result
 
     def think_about_improvements(self, stats: Dict, repo_path: Path) -> List[Dict]:
         """Analyze patterns and suggest proactive improvements."""
@@ -333,18 +374,13 @@ Return JSON array:
 ]"""
 
         try:
-            result = subprocess.run(
-                [self.claude_cmd, '-p', prompt, '--allowedTools', 'Read,Grep,WebSearch'],
-                capture_output=True, text=True, timeout=240, cwd=str(repo_path)
-            )
-
-            if result.returncode == 0:
-                improvements = _extract_json_from_output(result.stdout)
-                if improvements and isinstance(improvements, list):
-                    self.save_improvements(improvements)
-                    return improvements
-                else:
-                    logger.warning("Invalid improvement analysis response (expected list)")
+            result = self._call_claude_for_improvements(prompt, repo_path)
+            improvements = _extract_json_from_output(result.stdout)
+            if improvements and isinstance(improvements, list):
+                self.save_improvements(improvements)
+                return improvements
+            else:
+                logger.warning("Invalid improvement analysis response (expected list)")
         except subprocess.TimeoutExpired:
             logger.error("Improvement analysis timed out")
         except Exception as e:
